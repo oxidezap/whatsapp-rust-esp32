@@ -123,19 +123,90 @@ CSV
     echo "$out"
 }
 
+# Decode the generated partition table and require it to match partitions.csv
+# row for row. A table left over from an older layout then fails the image
+# build here instead of launching the wrong app slot in QEMU.
+verify_partition_table() {
+    local table_bin="$1"
+    test -f "$table_bin" || { echo "generated partition table missing: $table_bin" >&2; exit 1; }
+    python3 - "$table_bin" <<'PY'
+import struct, sys
+
+TYPES = {"app": 0x00, "data": 0x01, "bootloader": 0x02, "partition_table": 0x03}
+SUBTYPES = {
+    0x00: {"factory": 0x00, "test": 0x20},
+    0x01: {"ota": 0x00, "phy": 0x01, "nvs": 0x02, "coredump": 0x03,
+           "nvs_keys": 0x04, "efuse": 0x05, "undefined": 0x06, "esphttpd": 0x80,
+           "fat": 0x81, "spiffs": 0x82, "littlefs": 0x83, "tee_ota": 0x90},
+    0x02: {"primary": 0x00, "ota": 0x01, "recovery": 0x02},
+    0x03: {"primary": 0x00, "ota": 0x01},
+}
+
+def parse_int(text):
+    text = text.strip()
+    mult = 1
+    if text[-1:] in "kK":
+        mult, text = 1024, text[:-1]
+    elif text[-1:] in "mM":
+        mult, text = 1024 * 1024, text[:-1]
+    return int(text, 0) * mult
+
+def csv_rows(path):
+    rows = []
+    for line in open(path):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, ptype, subtype, offset, size, _flags = (f.strip() for f in line.split(","))
+        t = TYPES[ptype]
+        rows.append((name, t, SUBTYPES[t][subtype], parse_int(offset), parse_int(size)))
+    return rows
+
+def bin_rows(path):
+    data = open(path, "rb").read()
+    rows = []
+    for off in range(0, len(data), 32):
+        chunk = data[off:off + 32]
+        if len(chunk) != 32 or chunk == b"\xff" * 32 or chunk[:2] == b"\xeb\xeb":
+            break
+        magic, ptype, subtype, offset, size, name, _flags = struct.unpack("<2sBBLL16sL", chunk)
+        if magic != b"\xaa\x50":
+            break
+        rows.append((name.split(b"\x00")[0].decode(), ptype, subtype, offset, size))
+    return rows
+
+want = csv_rows("partitions.csv")
+got = bin_rows(sys.argv[1])
+if got != want:
+    print("generated partition table does not match partitions.csv; "
+          "it is stale, rebuild with scripts/qemu.sh build", file=sys.stderr)
+    print(f"csv:    {want}", file=sys.stderr)
+    print(f"table:  {got}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
 # Assemble firmware and provisioning partitions into a named flash image.
 cmd_image() {
     local name="${1:-a}"
     # esp-idf-sys drops the second-stage bootloader and the partition table next to
-    # the ELF; the app image is derived from the ELF here. Offsets are the ESP32-S3
-    # defaults (bootloader 0x0, partition table 0x8000, nvs 0x9000 and factory app
-    # 0x10000 as in partitions.csv). QEMU requires the image to be exactly one of
-    # the sizes the emulated flash supports, hence --pad-to-size. The
-    # `wa_store` partition starts erased and is written by the firmware itself:
-    # QEMU writes the emulated flash back to this file, which is what lets the
-    # persistence test reboot the same image.
-    local app="$OUT_DIR/whatsapp-esp32.bin" image nvs
+    # the ELF; the app image is derived from the ELF here. The bootloader,
+    # partition table, and provisioning nvs offsets are fixed by partitions.csv.
+    # The factory offset comes from partitions.csv as well, read below, so the
+    # table stays the single source of truth for where the app lives. The
+    # generated table is decoded and compared against partitions.csv before
+    # merging, so a stale table from an older build cannot silently pair with
+    # the new app. QEMU requires the image to be exactly one of the sizes the
+    # emulated flash supports, hence --pad-to-size. The `wa_store` partition
+    # starts erased and is written by the firmware itself: QEMU writes the
+    # emulated flash back to this file, which is what lets the persistence
+    # test reboot the same image.
+    local app="$OUT_DIR/whatsapp-esp32.bin" image nvs factory_offset
     image="$(flash_image "$name")"
+    factory_offset="$(awk -F, '$2 ~ /app/ && $3 ~ /factory/ { gsub(/[[:space:]]/, "", $4); print $4; exit }' partitions.csv)"
+    test -n "$factory_offset" || { echo "no factory partition in partitions.csv" >&2; exit 2; }
+    verify_partition_table "$OUT_DIR/partition-table.bin"
+    log "factory offset from partitions.csv: $factory_offset"
     log "elf2image -> $app"
     "$ESPTOOL" --chip "$BOARD" elf2image --flash-size "$FLASH_SIZE" -o "$app" "$ELF"
     nvs="$(nvs_image "$name")"
@@ -144,7 +215,7 @@ cmd_image() {
         0x0 "$OUT_DIR/bootloader.bin" \
         0x8000 "$OUT_DIR/partition-table.bin" \
         0x9000 "$nvs" \
-        0x10000 "$app"
+        "$factory_offset" "$app"
     ls -l "$image"
 }
 

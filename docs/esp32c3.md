@@ -153,7 +153,8 @@ Verified by building and booting the `qemu` flavour on Espressif's QEMU
 (`qemu-system-riscv32 -M esp32c3`):
 
 - The firmware builds for `riscv32imc-esp-espidf` and links.
-- The app image is **4,112,672 bytes**, 82.6% of the 0x4C0000 factory partition.
+- The app image is **4,112,672 bytes**, 82.6% of the 0x4C0000 factory partition
+  (old layout. The shipped table now puts the factory at 0x5E0000 sized 0x620000.)
 - It boots: custom partition table, 160 MHz, unicore, core dump armed.
 - `NvsStore` opens the `wa_store` partition and replays it.
 - DHCP over the emulated OpenCores MAC, SNTP, mDNS.
