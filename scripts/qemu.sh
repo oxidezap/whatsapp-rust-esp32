@@ -2,6 +2,7 @@
 # Build, image, and run the firmware inside Espressif's QEMU.
 #
 #   scripts/qemu.sh build          # cargo build --release --features qemu, with sdkconfig.qemu layered in
+#   scripts/qemu.sh rebuild        # clean only esp-idf-sys artifacts for this board/profile, then build
 #   scripts/qemu.sh image [NAME]   # 16 MB flash image for board NAME (default "a")
 #   scripts/qemu.sh run [NAME]     # boot that image; serial on stdout, Ctrl-A X to quit
 #   scripts/qemu.sh test           # pair a, reboot it with NVS intact, message b, gate stack floors
@@ -77,6 +78,19 @@ nvs_python() {
 
 flash_image() { echo "$OUT_DIR/flash_image-$1.bin"; }
 
+# The environment cmd_build runs cargo under. cmd_rebuild reuses this exact
+# list so its scoped clean selects the same board, profile, and output tree.
+qemu_build_env() {
+    QEMU_BUILD_ENV=(
+        ESP_IDF_VERSION="$BOARD_ESP_IDF_VERSION"
+        MCU="$BOARD"
+        ESP_IDF_SDKCONFIG_DEFAULTS="$(board_sdkconfig_defaults sdkconfig.qemu)"
+        ESP_IDF_TOOLS_INSTALL_DIR="custom:$PWD/.embuild/espressif"
+        CARGO_WORKSPACE_DIR="$PWD"
+        CARGO_TARGET_DIR="$TARGET_DIR"
+    )
+}
+
 # Build the selected QEMU board with isolated outputs and shared ESP-IDF tools.
 cmd_build() {
     # A separate target dir keeps this build's ESP-IDF configuration (the overlay
@@ -94,14 +108,22 @@ cmd_build() {
     # overlays (sdkconfig.defaults.esp32c3, sdkconfig.qemu.esp32s3) are picked
     # up here without being named.
     log "building $PROFILE for $BOARD with sdkconfig.qemu into $TARGET_DIR"
-    ESP_IDF_VERSION="$BOARD_ESP_IDF_VERSION" \
-    MCU="$BOARD" \
-    ESP_IDF_SDKCONFIG_DEFAULTS="$(board_sdkconfig_defaults sdkconfig.qemu)" \
-    ESP_IDF_TOOLS_INSTALL_DIR="custom:$PWD/.embuild/espressif" \
-    CARGO_WORKSPACE_DIR="$PWD" \
-    CARGO_TARGET_DIR="$TARGET_DIR" \
+    qemu_build_env
+    env "${QEMU_BUILD_ENV[@]}" \
         cargo build --locked --profile "$PROFILE" --target "$BOARD_TARGET" --features qemu
     test -f "$ELF"
+}
+
+# Regenerate after a partitions.csv change. esp-idf-sys does not track that
+# file, so a plain build can reuse a generated table from the old layout.
+# This opt-in entry removes only the esp-idf-sys artifacts for the selected
+# board and profile, then runs the regular locked build. Nothing else is
+# cleaned, and the stale check in cmd_image still guards every image.
+cmd_rebuild() {
+    qemu_build_env
+    env "${QEMU_BUILD_ENV[@]}" \
+        cargo clean -p esp-idf-sys --target "$BOARD_TARGET" --profile "$PROFILE"
+    cmd_build
 }
 
 # The provisioning image for the default `nvs` partition: currently only the
@@ -179,7 +201,7 @@ want = csv_rows("partitions.csv")
 got = bin_rows(sys.argv[1])
 if got != want:
     print("generated partition table does not match partitions.csv; "
-          "it is stale, rebuild with scripts/qemu.sh build", file=sys.stderr)
+          "it is stale, rerun scripts/qemu.sh rebuild with the same BOARD and PROFILE", file=sys.stderr)
     print(f"csv:    {want}", file=sys.stderr)
     print(f"table:  {got}", file=sys.stderr)
     sys.exit(1)
@@ -635,6 +657,7 @@ cmd_test() {
 
 case "${1:-}" in
     build) cmd_build ;;
+    rebuild) cmd_rebuild ;;
     image) cmd_image "${2:-a}" ;;
     run) cmd_run "${2:-a}" ;;
     test) cmd_test ;;

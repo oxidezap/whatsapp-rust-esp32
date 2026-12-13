@@ -380,6 +380,10 @@ The S3 and C5 show up as `/dev/ttyACM0` over built-in USB-Serial/JTAG (USB id
 espflash board-info --port /dev/ttyACM0   # chip type, flash size, MAC
 ```
 
+Confirm that the board reports 16 MB of flash before continuing. Check flash
+capacity separately from PSRAM. Stop if the capacity is smaller or unknown.
+Do not rely on espflash to reject an oversized layout before writing.
+
 Flash with our bootloader and partition table spelled out. Without
 `--partition-table` espflash falls back to a 1.5 MB factory partition and the
 ~5 MB app does not fit:
@@ -416,10 +420,8 @@ not boot under this table, because the bootloader looks for the factory app at
 0x5E0000. The reverse also holds. Always flash the ELF together with the
 `partitions.csv` from the build that produced it, and check that the
 `App/part. size` denominator reads 6,422,528. This table ends at 0xC00000, so
-an 8 MB board cannot use it. Espflash refuses a table that does not fit the
-target flash size, so a misdirected attempt fails before writing rather than
-halfway through. Boards that must stay on 8 MB stay on the old layout and pin
-until a separate layout exists.
+an 8 MB board cannot use it. Boards that must stay on 8 MB stay on the old
+layout and pin until a separate layout exists.
 
 ### Watching the serial log
 
