@@ -10,7 +10,7 @@ set -euo pipefail
 app="${1:?app image}"
 table="${2:-partitions.csv}"
 
-# The factory app row: "factory, app, factory, 0x10000, 0x4C0000,". Size may be
+# The factory app row: "factory, app, factory, 0x5E0000, 0x620000,". Size may be
 # hex or a K/M suffix per the ESP-IDF partition-table grammar.
 size_field="$(awk -F, '$2 ~ /app/ && $3 ~ /factory/ { gsub(/[[:space:]]/, "", $5); print $5; exit }' "$table")"
 test -n "$size_field" || { echo "no factory app partition in $table" >&2; exit 2; }

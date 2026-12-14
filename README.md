@@ -42,10 +42,12 @@ has no PSRAM, so its ~400 KB of on-chip SRAM is the whole memory system
 `CONFIG_SPIRAM`. Nothing in `src/` checks which chip it is. The full story is in
 [docs/esp32c3.md](docs/esp32c3.md).
 
-Flash is the hard floor. The app is ~4.2 MB and `partitions.csv` reserves 1 MB
-for the store, so a board needs at least 8 MB and the table assumes 16 MB. The
-common 4 MB C3 devkits do not fit. For what else could run this and on which
-emulator, see [docs/board-support-map.md](docs/board-support-map.md).
+Flash is the hard floor. The shipped `partitions.csv` puts the data partitions
+first and one large factory app after them, ending at 0xC00000, so it needs a
+board with 16 MB of flash. An 8 MB board cannot use this table and would need a
+separate layout, which we do not ship. The common 4 MB C3 devkits do not fit
+either. For what else could run this and on which emulator, see
+[docs/board-support-map.md](docs/board-support-map.md).
 
 ## How it works
 
@@ -76,7 +78,7 @@ No wrapper around `Bot` and no ESP32 event type. You write the same
 # Both from git, at the same whatsapp-rust revision this crate's Cargo.toml
 # names. Two different whatsapp_rust copies in one build would hand the Bot
 # builder trait objects the platform types do not implement.
-whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "287e5344b90f30025dcecfd83325459cf88c7b8c", default-features = false }
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "bd95fa9aae5282386b70fb519f793a77333a460b", default-features = false }
 whatsapp-esp32 = { git = "https://github.com/oxidezap/whatsapp-rust-esp32", default-features = false }
 esp-idf-svc = { version = "0.53", features = ["binstart", "critical-section"] }
 anyhow = "1"
@@ -275,9 +277,9 @@ A bare `cargo build` is the S3 build. Target, `build-std` and the `MCU` /
 too, `CARGO_CMD=clippy` runs clippy instead). Each board gets its own ESP-IDF
 tree and output dir, so switching boards costs disk only.
 
-Reflashing the app keeps the device linked. Pairing, Signal state and sync keys
-live in `wa_store`, separate from the app partition. Only a factory reset, or
-erasing that partition, unlinks it.
+Reflashing the app does not write `wa_store`. Pairing, Signal state and sync
+keys live there, separate from the app partition. Only a factory reset, or
+erasing that partition, unlinks the device.
 
 For where the bytes go and which size levers paid off:
 [docs/app-image-size.md](docs/app-image-size.md).
@@ -378,9 +380,13 @@ The S3 and C5 show up as `/dev/ttyACM0` over built-in USB-Serial/JTAG (USB id
 espflash board-info --port /dev/ttyACM0   # chip type, flash size, MAC
 ```
 
+Confirm that the board reports 16 MB of flash before continuing. Check flash
+capacity separately from PSRAM. Stop if the capacity is smaller or unknown.
+Do not rely on espflash to reject an oversized layout before writing.
+
 Flash with our bootloader and partition table spelled out. Without
 `--partition-table` espflash falls back to a 1.5 MB factory partition and the
-~4.2 MB app does not fit:
+~5 MB app does not fit:
 
 ```bash
 espflash flash \
@@ -393,9 +399,29 @@ espflash flash \
 `espflash` converts the ELF on the fly. The `dev` profile already builds at
 `opt-level = "z"`, so that path is the normal one (`release/` if you built
 with `--release`). A good flash prints something like
-`App/part. size 4,237,872/4,980,736 (85.09%)`. The second number is our 4864K
+`App/part. size 5,280,112/6,422,528 (82.21%)`. The second number is our 6272K
 partition, which confirms it is in use. Add `--baud 921600` to go faster,
 `--monitor` to land in the console afterwards.
+
+### Moving a board to this table
+
+Older builds put the factory app at 0x10000, ahead of the coredump and
+`wa_store` partitions. This table keeps every data partition at its old offset
+and puts the factory after them at 0x5E0000. Migrating a board means one wired
+USB reflash with the command above, spelling out the new bootloader,
+`partitions.csv`, and ELF from the same tree. That single `espflash flash`
+invocation writes the bootloader, table, and app, and does not write
+`wa_store`. Do not run `espflash erase-flash`, and do not pass
+`--erase-parts wa_store`. If power drops partway through the reflash, the board
+may not boot until you run the same command again over USB.
+
+Do not mix old and new images. An app written at the old 0x10000 offset will
+not boot under this table, because the bootloader looks for the factory app at
+0x5E0000. The reverse also holds. Always flash the ELF together with the
+`partitions.csv` from the build that produced it, and check that the
+`App/part. size` denominator reads 6,422,528. This table ends at 0xC00000, so
+an 8 MB board cannot use it. Boards that must stay on 8 MB stay on the old
+layout and pin until a separate layout exists.
 
 ### Watching the serial log
 

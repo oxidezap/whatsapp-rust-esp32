@@ -35,6 +35,7 @@ use whatsapp_rust::wacore::appstate::processor::AppStateMutationMAC;
 use whatsapp_rust::wacore::store::error::{Result, StoreError};
 use whatsapp_rust::wacore::store::traits::*;
 use whatsapp_rust::wacore::store::Device;
+use whatsapp_rust::wacore::types::labels::LabelCommit;
 
 #[cfg(test)]
 mod invalidation_tests;
@@ -1743,6 +1744,27 @@ impl AppSyncStore for NvsStore {
         Ok(())
     }
 
+    async fn commit_snapshot_with_labels(
+        &self,
+        name: &str,
+        state: HashState,
+        mutation_macs: &[AppStateMutationMAC],
+        _label_commit: Option<LabelCommit<'_>>,
+    ) -> Result<()> {
+        // Versions and MACs are a RAM-only cache, so the replacement map is
+        // built first and swapped in under the single store lock.
+        // This store keeps no label projection, so the label commit is
+        // dropped and chat label reads stay uninitialized.
+        let mut replacement = HashMap::with_capacity(mutation_macs.len());
+        for mutation in mutation_macs {
+            replacement.insert(mutation.index_mac.clone(), mutation.value_mac.clone());
+        }
+        let mut s = self.lock();
+        s.mutation_macs.insert(name.to_string(), replacement);
+        s.versions.insert(name.to_string(), state);
+        Ok(())
+    }
+
     async fn get_mutation_mac(&self, name: &str, index_mac: &[u8]) -> Result<Option<Vec<u8>>> {
         Ok(self
             .lock()
@@ -2207,6 +2229,102 @@ mod tests {
             assert_eq!(
                 store.get_version("regular").await.unwrap().unwrap().version,
                 3
+            );
+        });
+    }
+
+    #[test]
+    fn snapshot_commit_replaces_one_collection_in_full_and_keeps_labels_uninitialized() {
+        block_on(async {
+            use whatsapp_rust::wacore::types::labels::{ChatLabel, LabelMutationOp};
+            let store = ram_store();
+            let mac = |id: u8, value: u8| AppStateMutationMAC {
+                index_mac: vec![id; 32],
+                value_mac: vec![value; 32],
+            };
+            store
+                .put_mutation_macs("regular", 1, &[mac(0, 0), mac(1, 1)])
+                .await
+                .unwrap();
+            store
+                .put_mutation_macs("regular_low", 1, &[mac(0, 0)])
+                .await
+                .unwrap();
+            let label_ops = [LabelMutationOp::UpsertLabel(ChatLabel::new(
+                "10",
+                "Customers",
+            ))];
+            store
+                .commit_snapshot_with_labels(
+                    "regular",
+                    HashState {
+                        version: 7,
+                        hash: [7; 128],
+                        ..Default::default()
+                    },
+                    &[mac(1, 99), mac(2, 2)],
+                    Some(LabelCommit {
+                        replace: true,
+                        ops: &label_ops,
+                    }),
+                )
+                .await
+                .unwrap();
+            assert!(store
+                .get_mutation_mac("regular", &[0; 32])
+                .await
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                store.get_mutation_mac("regular", &[1; 32]).await.unwrap(),
+                Some(vec![99; 32])
+            );
+            assert_eq!(
+                store.get_mutation_mac("regular", &[2; 32]).await.unwrap(),
+                Some(vec![2; 32])
+            );
+            assert_eq!(
+                store
+                    .get_mutation_mac("regular_low", &[0; 32])
+                    .await
+                    .unwrap(),
+                Some(vec![0; 32])
+            );
+            let state = store.get_version("regular").await.unwrap().unwrap();
+            assert_eq!(state.version, 7);
+            assert_eq!(state.hash, [7; 128]);
+            let labels = store.read_chat_labels().await.unwrap();
+            assert_eq!(
+                labels,
+                whatsapp_rust::wacore::types::labels::ChatLabelsView::uninitialized()
+            );
+            store
+                .commit_snapshot_with_labels(
+                    "regular",
+                    HashState {
+                        version: 8,
+                        ..state
+                    },
+                    &[],
+                    None,
+                )
+                .await
+                .unwrap();
+            assert!(store
+                .get_mutation_mac("regular", &[1; 32])
+                .await
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                store.get_version("regular").await.unwrap().unwrap().version,
+                8
+            );
+            assert_eq!(
+                store
+                    .get_mutation_mac("regular_low", &[0; 32])
+                    .await
+                    .unwrap(),
+                Some(vec![0; 32])
             );
         });
     }

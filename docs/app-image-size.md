@@ -1,5 +1,13 @@
 # Where the app image goes
 
+> Historical note. Every measurement below was taken under the old layout,
+> with the factory partition at 0x10000 sized 0x4C0000. The shipped table now
+> puts the factory after the data partitions at 0x5E0000 sized 0x620000, so it
+> needs 16 MB of flash. The composition findings are unaffected. Percentages
+> of the old partition in the tables below describe the old layout only.
+> `check-app-size.sh` reads the current size from `partitions.csv`, so the
+> gate itself follows the layout.
+
 The firmware is large enough that flash size, not RAM, is what rules boards out:
 `partitions.csv` gives the app a 0x4C0000 (4,980,736 byte) factory partition, and
 with that layout no 4 MB board can hold it. This is a measurement of what is

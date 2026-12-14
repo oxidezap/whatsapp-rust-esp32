@@ -19,7 +19,7 @@ Every number is from this tree, so it moves when the firmware moves.
 | --- | --- | --- |
 | Mapped PSRAM | **≥ 2 MB, 4 MB comfortable** | *measured*: the dashboard sample in the README reports `psram_free: 3463948` out of the ~4 MB the S3 maps for data, i.e. ~0.5 MB live at idle, on top of the stacks below. |
 | PSRAM presence | **not required**, but everything above assumes it | *measured*: with PSRAM the Rust heap goes to `MALLOC_CAP_SPIRAM` (`src/psram_alloc.rs`) and the executor takes a 256 KB stack; without it both come out of internal DRAM at the sizes in `runtime::by_ram`. The ESP32-C3 does this and runs, at ~314 KB of total heap (§5). |
-| Flash | **≥ 8 MB** (16 MB assumed by `partitions.csv`) | *measured*: 4.5 MB app image (`App/part. size 4,503,680`), a 0x4C0000 factory partition and a 1 MB `wa_store` NVS partition. 4 MB parts are out without a rewrite. |
+| Flash | **16 MB for the shipped table** (8 MB would need a separate layout, which we do not ship) | *measured at the time*: 4.5 MB app image (`App/part. size 4,503,680`), a 0x4C0000 factory partition and a 1 MB `wa_store` NVS partition. 4 MB parts are out without a rewrite. The shipped table has since moved the factory after `wa_store` at 0x5E0000, ending at 0xC00000, so its span needs 16 MB. |
 | Internal DRAM | **~300 KB, of which ≥ 64 KB in stacks** | *measured*: `CONFIG_ESP_MAIN_TASK_STACK_SIZE=32768` plus the 32 KB **internal** `wa-nvs` stack (`src/storage.rs`; it must be internal because writing flash disables the cache). `internal_min_free` runs at a few KB on the S3. |
 | PSRAM-resident stacks | **~310 KB** | *measured*: `wa-main` 256 KB + `wa-blocking` 32 KB + `ws-transport` 16 KB + `httpd` 6 KB (`src/main.rs`, `src/runtime.rs`, `src/transport.rs`, `src/admin.rs`), all with `MallocCap::Spiram`. Needs `CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM`. |
 | Radio | **Wi-Fi station**, or Ethernet | *measured*: `bring_up_wifi` vs. the `qemu` feature's `bring_up_ethernet` (`src/main.rs`). Bluetooth is never used. |
@@ -64,7 +64,7 @@ variant that adds it back to compensate for a smaller SRAM.
 
 Before the ESP32-C3 port that fact sorted this whole table, because the firmware
 could not run without PSRAM. It no longer does. What sorts the table now is
-**flash first** (nothing under 8 MB can hold the image), then **the radio**, and
+**flash first** (nothing under 16 MB can hold the shipped table), then **the radio**, and
 only then internal SRAM -- where the C3's ~314 KB of heap is the working
 reference for how little is enough. The rows above are updated accordingly: the
 C6, with 512 KB of SRAM, has more room than the chip that is already shipping,

@@ -149,7 +149,7 @@ jobs:
             ~/.cargo/git
             .embuild
             target
-          key: ${{ runner.os }}-${{ matrix.flavor }}-${{ env.ESP_RUST_VERSION }}-${{ env.ESP_IDF_VERSION }}-${{ hashFiles('Cargo.lock', 'sdkconfig.*', 'components_*.lock', 'components/**', '.cargo/config.toml', 'scripts/*.sh') }}
+          key: ${{ runner.os }}-${{ matrix.flavor }}-${{ env.ESP_RUST_VERSION }}-${{ env.ESP_IDF_VERSION }}-${{ hashFiles('Cargo.lock', 'partitions.csv', 'sdkconfig.*', 'components_*.lock', 'components/**', '.cargo/config.toml', 'scripts/*.sh') }}
           restore-keys: |
             ${{ runner.os }}-${{ matrix.flavor }}-${{ env.ESP_RUST_VERSION }}-${{ env.ESP_IDF_VERSION }}-
 
